@@ -166,6 +166,25 @@ void childProcess(int childNumber, sem_t* readySem)
         t.join();
     }
 
+    //Fix #6 Use RESULT_FIFO to send final statistics to parent process
+    int results[3] = {statistics.processed, statistics.successful, statistics.failed};
+
+    //Open RESULT_FIFO for writing
+    int resultFd = open(RESULT_FIFO, O_WRONLY);
+    if (resultFd == -1)
+    {
+        perror("open RESULT_FIFO");
+        exit(1);
+    }
+
+    //Write stats to RESULT_FIFO
+    if (write(resultFd, results, sizeof(results)) == -1)
+    {
+        perror("RESULT_FIFO write");
+    }
+
+    close(resultFd); 
+
     cout << "[CHILD] PID=" << getpid()
          << " processed="
          << statistics.processed
@@ -277,6 +296,13 @@ void parentProcess()
 
     close(fd); //Sends EOF to readers (child processes)
 
+    int resultFd = open(RESULT_FIFO, O_RDONLY); //Open RESULT_FIFO for reading
+    if (resultFd == -1)
+    {
+        perror("open RESULT_FIFO");
+        exit(1);
+    }
+
 
     for (pid_t pid : children)
     {
@@ -293,6 +319,35 @@ void parentProcess()
              << " finished"
              << endl;
     }
+
+    //loop NUM_CHILDREN times to read results array from each child process
+    for (int i = 0; i < NUM_CHILDREN; ++i)
+    {
+        int results[3];
+
+        ssize_t result = read(resultFd, results, sizeof(results));
+
+        //Check read successful and expected number of bytes read
+        if (result == sizeof(results))
+        {
+        statistics.processed += results[0];
+        statistics.successful += results[1];
+        statistics.failed += results[2];
+
+        }
+        
+    }
+    close(resultFd);
+
+    //Display overall statistics
+    cout << "[PARENT] Overall statistics: "
+         << " processed="
+         << statistics.processed
+         << " successful="
+         << statistics.successful
+         << " failed="
+         << statistics.failed
+         << endl;
 
     unlink(TASK_FIFO);
     unlink(RESULT_FIFO);
