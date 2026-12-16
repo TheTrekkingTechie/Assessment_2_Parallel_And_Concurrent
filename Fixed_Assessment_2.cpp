@@ -264,11 +264,11 @@ void parentProcess()
         task.id = taskId++;
         task.value = 1 + rand() % 100;
 
-        write(
-            fd,
-            &task,
-            sizeof(Task)
-        );
+        //Fix #5 Added error handling for write() 
+        if(write(fd, &task, sizeof(Task)) == -1)
+        {
+            perror("TASK_FIFO write");
+        }
 
         cout << "[PARENT] sent task "
              << task.id
