@@ -18,6 +18,7 @@
 #include <thread>
 #include <unistd.h>
 #include <vector>
+#include <semaphore.h> //To use in fix #4 
 
 using namespace std;
 
@@ -26,7 +27,7 @@ const char* RESULT_FIFO = "/tmp/task_result_fifo";
 
 const int NUM_CHILDREN = 3;
 const int THREADS_PER_CHILD = 3;
-const int TASKS_PER_CHILD = 20; 
+const int TASKS_PER_CHILD = 20;
 
 struct Statistics
 {
@@ -65,11 +66,11 @@ vector<Task> taskBuffer;
 mutex taskBufferMutex; //Mutex to be inherited by child processes and used by worker threads 
                        //to prevent simultaneous access to the taskBuffer
 
-bool running = true;
 
 void worker(int workerId)
 {
-    while (running)
+    //Fix #3 Fix time-dependent thread termination caused by running flag. 
+    while (true)
     {
         Task task;
         //Fix #2 Mutex lock wrapping taskBuffer access to protect shared resource 
@@ -77,11 +78,9 @@ void worker(int workerId)
             lock_guard<mutex> lock(taskBufferMutex);
             if (taskBuffer.empty())
             {
-                this_thread::sleep_for(
-                    chrono::milliseconds(10)
-                );
-
-                continue;
+                
+                break;
+                
             }
         
             task = taskBuffer.back();
@@ -114,7 +113,7 @@ void worker(int workerId)
 }
 
 
-void childProcess(int childNumber)
+void childProcess(int childNumber, sem_t* readySem)
 {
     cout << "[CHILD] starting child "
          << childNumber
@@ -129,6 +128,9 @@ void childProcess(int childNumber)
         exit(1);
     }
 
+    sem_post(readySem); //Increment semaphore before reading to signal successful opening of FIFO and ready to read
+    sem_close(readySem); 
+
     for (int i = 0; i < TASKS_PER_CHILD; ++i)
     {
         Task task;
@@ -139,7 +141,7 @@ void childProcess(int childNumber)
             sizeof(Task)
         );
 
-        if (result <= 0)
+        if (result <= 0) 
         {
             break;
         }
@@ -158,12 +160,6 @@ void childProcess(int childNumber)
             i
         );
     }
-
-    this_thread::sleep_for(
-        chrono::seconds(2)
-    );
-
-    running = false;
 
     for (auto& t : workers)
     {
@@ -203,10 +199,20 @@ void parentProcess()
         exit(1);
     }
 
+    //Fix #4 Creating semaphore for child processes to signal ready to read
+    sem_t* readySem = sem_open("/readySem", O_CREAT | O_EXCL, 0600, 0);
+    //check semaphore was created successfully
+    if (readySem == SEM_FAILED)
+    {
+        perror("sem_open");
+        exit(1);
+    } 
+
     vector<pid_t> children;
 
     for (int i = 0; i < NUM_CHILDREN; ++i)
     {
+
         pid_t pid = fork();
 
         if (pid == -1)
@@ -217,7 +223,7 @@ void parentProcess()
 
         if (pid == 0)
         {
-            childProcess(i + 1);
+            childProcess(i + 1, readySem); //Pass semaphore to child process
         }
 
         children.push_back(pid);
@@ -228,17 +234,24 @@ void parentProcess()
          << " children"
          << endl;
 
-
     int fd = open(
         TASK_FIFO,
         O_WRONLY
-    );
+        );
 
     if (fd == -1)
     {
         perror("open TASK_FIFO");
         exit(1);
     }
+
+    //Wait for all child processes to signal ready to read before sending tasks.
+    //Loop exits after receiving a sem_post from each child process 
+    for (int i = 0; i < NUM_CHILDREN; ++i)
+    {
+        sem_wait(readySem); //if semaphore value is 0, sem_wait will block until a child process increments it with sem_post
+    }
+    sem_close(readySem); 
 
     int taskId = 1;
 
@@ -262,7 +275,7 @@ void parentProcess()
              << endl;
     }
 
-    close(fd);
+    close(fd); //Sends EOF to readers (child processes)
 
 
     for (pid_t pid : children)
@@ -283,6 +296,7 @@ void parentProcess()
 
     unlink(TASK_FIFO);
     unlink(RESULT_FIFO);
+    sem_unlink("/readySem");
 
     cout << "[PARENT] finished"
          << endl;
